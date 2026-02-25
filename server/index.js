@@ -3,20 +3,52 @@ const express = require('express');
 const { MongoClient, ObjectId } = require('mongodb');
 const bcrypt = require('bcryptjs');
 const cors = require('cors');
+const { GoogleGenerativeAI } = require('@google/generative-ai');
+
+const URI = process.env.REACT_APP_MONGODB_URI || process.env.MONGODB_URI || process.env.REACT_APP_MONGO_URI;
+const DB = 'chatapp';
+const PORT = process.env.PORT || 3001;
+
+let db;
+let youtubeChannel;
+
+process.on('uncaughtException', (err) => {
+  console.error('[server] Uncaught exception:', err.message);
+  if (err.stack) console.error(err.stack);
+  process.exit(1);
+});
+
+process.on('unhandledRejection', (reason, promise) => {
+  console.error('[server] Unhandled rejection at', promise, 'reason:', reason);
+  process.exit(1);
+});
+
+function getYoutubeChannel() {
+  if (!youtubeChannel) {
+    try {
+      youtubeChannel = require('./youtubeChannel');
+    } catch (err) {
+      console.error('[server] Failed to load youtubeChannel module:', err.message);
+      throw err;
+    }
+  }
+  return youtubeChannel;
+}
 
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 
-const URI = process.env.REACT_APP_MONGODB_URI || process.env.MONGODB_URI || process.env.REACT_APP_MONGO_URI;
-const DB = 'chatapp';
-
-let db;
-
 async function connect() {
+  if (!URI || URI.trim() === '') {
+    console.error('[server] MongoDB URI is not set.');
+    console.error('[server] Set REACT_APP_MONGODB_URI or MONGODB_URI in your .env file.');
+    throw new Error('MongoDB URI not set');
+  }
+  console.log('[server] Connecting to MongoDB...');
   const client = await MongoClient.connect(URI);
   db = client.db(DB);
-  console.log('MongoDB connected');
+  console.log('[server] MongoDB connected');
 }
 
 app.get('/', (req, res) => {
@@ -43,11 +75,17 @@ app.get('/api/status', async (req, res) => {
   }
 });
 
+// Test route to verify API is reachable (GET so you can open in browser)
+app.get('/api/test-image-route', (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.json({ ok: true });
+});
+
 // ── Users ────────────────────────────────────────────────────────────────────
 
 app.post('/api/users', async (req, res) => {
   try {
-    const { username, password, email } = req.body;
+    const { username, password, email, firstName, lastName } = req.body;
     if (!username || !password)
       return res.status(400).json({ error: 'Username and password required' });
     const name = String(username).trim().toLowerCase();
@@ -58,6 +96,8 @@ app.post('/api/users', async (req, res) => {
       username: name,
       password: hashed,
       email: email ? String(email).trim().toLowerCase() : null,
+      firstName: firstName ? String(firstName).trim() : null,
+      lastName: lastName ? String(lastName).trim() : null,
       createdAt: new Date().toISOString(),
     });
     res.json({ ok: true });
@@ -76,7 +116,12 @@ app.post('/api/users/login', async (req, res) => {
     if (!user) return res.status(401).json({ error: 'User not found' });
     const ok = await bcrypt.compare(password, user.password);
     if (!ok) return res.status(401).json({ error: 'Invalid password' });
-    res.json({ ok: true, username: name });
+    res.json({
+      ok: true,
+      username: name,
+      firstName: user.firstName || null,
+      lastName: user.lastName || null,
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -147,6 +192,82 @@ app.patch('/api/sessions/:id/title', async (req, res) => {
   }
 });
 
+// ── YouTube channel data ────────────────────────────────────────────────────
+
+// ── Generate image (gemini-2.0-flash-exp-image-generation) ────────────────────
+
+app.post('/api/generate-image', async (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  const apiKey = process.env.REACT_APP_GEMINI_API_KEY || process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    console.error('[generate-image] No API key configured');
+    return res.status(500).json({ error: 'API key not configured' });
+  }
+  try {
+    const { prompt, style } = req.body || {};
+    const fullPrompt = style ? `${prompt}, style: ${style}` : (prompt || '');
+    if (!fullPrompt.trim()) {
+      return res.status(400).json({ error: 'prompt required' });
+    }
+
+    const genAI = new GoogleGenerativeAI(apiKey);
+    const model = genAI.getGenerativeModel({
+      model: 'gemini-2.0-flash-exp-image-generation',
+    });
+
+    const result = await model.generateContent({
+      contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
+      generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
+    });
+
+    const candidate = result.response?.candidates?.[0];
+    const parts = candidate?.content?.parts || [];
+    const imagePart = parts.find((p) => p.inlineData);
+
+    if (!imagePart) {
+      return res.status(500).json({ error: 'No image returned from model' });
+    }
+
+    res.json({
+      data: imagePart.inlineData.data,
+      mimeType: imagePart.inlineData.mimeType || 'image/png',
+    });
+  } catch (err) {
+    console.error('[generate-image] Error:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── YouTube channel data (continued) ───────────────────────────────────────────
+
+app.post('/api/youtube/channel-data', async (req, res) => {
+  const { channelUrl, maxVideos = 10 } = req.body || {};
+  if (!channelUrl || typeof channelUrl !== 'string') {
+    return res.status(400).json({ error: 'channelUrl required' });
+  }
+  const max = Math.min(Math.max(1, parseInt(String(maxVideos), 10) || 10), 100);
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders();
+
+  const send = (obj) => {
+    res.write(`data: ${JSON.stringify(obj)}\n\n`);
+  };
+
+  try {
+    const { fetchChannelData } = getYoutubeChannel();
+    const videos = await fetchChannelData(channelUrl.trim(), max, (current, total, title) => {
+      send({ type: 'progress', current, total, title: title || '' });
+    });
+    send({ type: 'done', videos });
+  } catch (err) {
+    send({ type: 'error', error: err.message });
+  } finally {
+    res.end();
+  }
+});
+
 // ── Messages ─────────────────────────────────────────────────────────────────
 
 app.post('/api/messages', async (req, res) => {
@@ -206,15 +327,22 @@ app.get('/api/messages', async (req, res) => {
   }
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
+// Ensure no API path returns HTML — 404 for unknown /api routes
+app.use('/api', (req, res, next) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.status(404).json({ error: `Not found: ${req.method} ${req.path}` });
+});
 
-const PORT = process.env.PORT || 3001;
+// ─────────────────────────────────────────────────────────────────────────────
 
 connect()
   .then(() => {
-    app.listen(PORT, () => console.log(`Server on http://localhost:${PORT}`));
+    app.listen(PORT, () => {
+      console.log(`[server] Listening on http://localhost:${PORT}`);
+    });
   })
   .catch((err) => {
-    console.error('MongoDB connection failed:', err.message);
+    console.error('[server] Startup failed:', err.message);
+    if (err.stack) console.error(err.stack);
     process.exit(1);
   });

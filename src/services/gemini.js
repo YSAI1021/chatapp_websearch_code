@@ -1,5 +1,6 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { CSV_TOOL_DECLARATIONS } from './csvTools';
+import { YOUTUBE_TOOL_DECLARATIONS } from './youtubeTools';
 
 const genAI = new GoogleGenerativeAI(process.env.REACT_APP_GEMINI_API_KEY || '');
 
@@ -12,15 +13,19 @@ export const CODE_KEYWORDS = /\b(plot|chart|graph|analyz|statistic|regression|co
 
 let cachedPrompt = null;
 
-async function loadSystemPrompt() {
-  if (cachedPrompt) return cachedPrompt;
-  try {
-    const res = await fetch('/prompt_chat.txt');
-    cachedPrompt = res.ok ? (await res.text()).trim() : '';
-  } catch {
-    cachedPrompt = '';
+async function loadSystemPrompt(userNames = {}) {
+  if (!cachedPrompt) {
+    try {
+      const res = await fetch('/prompt_chat.txt');
+      cachedPrompt = res.ok ? (await res.text()).trim() : '';
+    } catch {
+      cachedPrompt = '';
+    }
   }
-  return cachedPrompt;
+  const { firstName = '', lastName = '' } = userNames;
+  return cachedPrompt
+    .replace(/\{FIRST_NAME\}/g, firstName)
+    .replace(/\{LAST_NAME\}/g, lastName);
 }
 
 // Yields:
@@ -33,8 +38,9 @@ async function loadSystemPrompt() {
 // useCodeExecution: pass true to use codeExecution tool (CSV/analysis),
 //                   false (default) to use googleSearch tool.
 // Note: Gemini does not support both tools simultaneously.
-export const streamChat = async function* (history, newMessage, imageParts = [], useCodeExecution = false) {
-  const systemInstruction = await loadSystemPrompt();
+// userNames: optional { firstName, lastName } for personalization in system prompt.
+export const streamChat = async function* (history, newMessage, imageParts = [], useCodeExecution = false, userNames = {}) {
+  const systemInstruction = await loadSystemPrompt(userNames);
   const tools = useCodeExecution ? [CODE_EXEC_TOOL] : [SEARCH_TOOL];
   const model = genAI.getGenerativeModel({
     model: MODEL,
@@ -128,8 +134,8 @@ export const streamChat = async function* (history, newMessage, imageParts = [],
 // executeFn(toolName, args) → plain JS object with the result
 // Returns the final text response from the model.
 
-export const chatWithCsvTools = async (history, newMessage, csvHeaders, executeFn) => {
-  const systemInstruction = await loadSystemPrompt();
+export const chatWithCsvTools = async (history, newMessage, csvHeaders, executeFn, userNames = {}) => {
+  const systemInstruction = await loadSystemPrompt(userNames);
   const model = genAI.getGenerativeModel({
     model: MODEL,
     tools: [{ functionDeclarations: CSV_TOOL_DECLARATIONS }],
@@ -192,3 +198,93 @@ export const chatWithCsvTools = async (history, newMessage, csvHeaders, executeF
 
   return { text: response.text(), charts, toolCalls };
 };
+
+// ── All tools (CSV + YouTube) for when channel JSON is loaded ────────────────
+
+const ALL_TOOL_DECLARATIONS = [...CSV_TOOL_DECLARATIONS, ...YOUTUBE_TOOL_DECLARATIONS];
+
+export const chatWithAllTools = async (history, newMessage, context, executeFn, userNames = {}) => {
+  const { csvHeaders = [], channelJsonSummary = '' } = context;
+  const systemInstruction = await loadSystemPrompt(userNames);
+  const model = genAI.getGenerativeModel({
+    model: MODEL,
+    tools: [{ functionDeclarations: ALL_TOOL_DECLARATIONS }],
+  });
+
+  const baseHistory = history.map((m) => ({
+    role: m.role === 'user' ? 'user' : 'model',
+    parts: [{ text: m.content || '' }],
+  }));
+
+  const chatHistory = systemInstruction
+    ? [
+        {
+          role: 'user',
+          parts: [{ text: `Follow these instructions in every response:\n\n${systemInstruction}` }],
+        },
+        { role: 'model', parts: [{ text: "Got it! I'll follow those instructions." }] },
+        ...baseHistory,
+      ]
+    : baseHistory;
+
+  const chat = model.startChat({ history: chatHistory });
+
+  let msgWithContext = newMessage;
+  if (csvHeaders?.length) msgWithContext = `[CSV columns: ${csvHeaders.join(', ')}]\n\n${msgWithContext}`;
+  if (channelJsonSummary) msgWithContext = `${channelJsonSummary}\n\n${msgWithContext}`;
+
+  let response = (await chat.sendMessage(msgWithContext)).response;
+
+  const charts = [];
+  const toolCalls = [];
+
+  for (let round = 0; round < 8; round++) {
+    const parts = response.candidates?.[0]?.content?.parts || [];
+    const funcCall = parts.find((p) => p.functionCall);
+    if (!funcCall) break;
+
+    const { name, args } = funcCall.functionCall;
+    const toolResult = await Promise.resolve(executeFn(name, args));
+    toolCalls.push({ name, args, result: toolResult });
+    if (toolResult?._chartType) charts.push(toolResult);
+
+    response = (
+      await chat.sendMessage([
+        { functionResponse: { name, response: { result: toolResult } } },
+      ])
+    ).response;
+  }
+
+  return { text: response.text(), charts, toolCalls };
+};
+
+// ── Image generation (for generateImage tool) ─────────────────────────────────
+// Uses backend POST /api/generate-image (Imagen 3 first, then Gemini 2.0 Flash fallback).
+
+const API = process.env.REACT_APP_API_URL || '';
+
+export async function generateImageWithGemini(prompt, style = null, anchorImage = null) {
+  try {
+    const res = await fetch(`${API}/api/generate-image`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: prompt || '', style: style || null }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      return { error: json.error || res.statusText || 'Image generation failed.' };
+    }
+    if (json.error) return { error: json.error };
+    if (json.data) {
+      return {
+        _chartType: 'generateImage',
+        data: json.data,
+        mimeType: json.mimeType || 'image/jpeg',
+      };
+    }
+    return { error: 'No image was generated. Try a different prompt.' };
+  } catch (err) {
+    console.error('[generateImage]', err);
+    return { error: err.message || 'Image generation failed.' };
+  }
+}

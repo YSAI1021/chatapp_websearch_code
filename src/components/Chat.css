@@ -975,3 +975,88 @@
 .chat-empty-state p {
   margin: 0;
 }
+
+/* ── Metric vs time chart (YouTube tool) ──────────────────────────────────── */
+.metric-chart-in-msg {
+  margin: 1rem 0 0.4rem;
+}
+.metric-chart-wrap {
+  margin-bottom: 0.5rem;
+}
+.metric-chart-title {
+  font-size: 0.8rem;
+  color: rgba(255, 255, 255, 0.5);
+  margin: 0 0 0.5rem;
+}
+.chart-enlarge-btn {
+  margin-top: 0.4rem;
+  padding: 0.35rem 0.75rem;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 8px;
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.chart-enlarge-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* ── Generated image (generateImage tool) ──────────────────────────────────── */
+.generated-image-wrap {
+  margin: 0.75rem 0;
+}
+.generated-image-inline {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  object-fit: contain;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  cursor: pointer;
+}
+.generated-image-inline:hover {
+  border-color: rgba(99, 102, 241, 0.4);
+}
+.image-download-btn {
+  margin-top: 0.4rem;
+  padding: 0.35rem 0.75rem;
+  background: rgba(99, 102, 241, 0.3);
+  border: 1px solid rgba(129, 140, 248, 0.4);
+  border-radius: 8px;
+  color: #fff;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+.image-download-btn:hover {
+  background: rgba(99, 102, 241, 0.5);
+}
+
+/* ── Stats table (compute_stats_json) ──────────────────────────────────────── */
+.stats-table-wrap {
+  margin: 0.75rem 0;
+  overflow-x: auto;
+}
+.stats-table {
+  border-collapse: collapse;
+  font-size: 0.88rem;
+  min-width: 200px;
+}
+.stats-table th,
+.stats-table td {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 0.4rem 0.75rem;
+  text-align: left;
+}
+.stats-table th {
+  background: rgba(255, 255, 255, 0.08);
+  font-weight: 600;
+  color: #fff;
+}
+.stats-table td {
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.channel-json-chip .csv-chip-name {
+  max-width: 220px;
+}

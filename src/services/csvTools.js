@@ -42,11 +42,8 @@ export const CSV_TOOL_DECLARATIONS = [
   {
     name: 'get_top_tweets',
     description:
-      'Return the top or bottom N tweets sorted by any metric, including the computed "engagement" column ' +
-      '(Favorite Count / View Count). Returns tweet text + all key metrics in a readable format. ' +
-      'Use this when someone asks for the best/worst/most/least performing tweets, ' +
-      'e.g. "show me the 10 most engaging tweets" or "what are the least viewed tweets". ' +
-      'The "engagement" column is always available once a CSV is loaded.',
+      'Return the top or bottom N tweets from CSV data only (NOT for YouTube channel JSON). Sort by any metric, including "engagement". Use only when the user has loaded a CSV/tweet dataset. For YouTube "most viewed video" or "play a video", use play_video instead. ' +
+      'For CSV: returns tweet text + key metrics. Use when user asks for best/worst/most/least performing tweets.',
     parameters: {
       type: 'OBJECT',
       properties: {
